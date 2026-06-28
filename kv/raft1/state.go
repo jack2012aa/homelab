@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/jack2012aa/k8s/kv/raftapi"
-	tester "github.com/jack2012aa/k8s/kv/tester1"
 )
 
 type raftState string
@@ -62,9 +61,10 @@ func handleSnapshotEvent(ctx context.Context, r *Raft, e raftEvent) {
 	r.logs = r.logs[i:]
 	r.snapshot = s
 	slog.Debug(
-		"Take a snapshot", 
-		"me", r.me, 
-		"term", r.currentTerm, 
+		"Take a snapshot",
+		"me", r.me,
+		"term", r.currentTerm,
+		"state", r.state,
 		"last index", s.LastIndex)
 	r.persist()
 	close(se.done)
@@ -148,15 +148,15 @@ func appendEntriesTo(ctx context.Context, r *Raft, server int) {
 		LeaderCommit: r.commitIndex,
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(ctx, 50 * time.Millisecond)
+		ctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
 		defer cancel()
 
 		slog.Debug(
-			"Call append entries", 
-			"me", r.me, 
-			"target", server, 
-			"state", "leader",
+			"Call append entries",
+			"me", r.me,
 			"term", r.currentTerm,
+			"state", "leader",
+			"target", server,
 			"prev log index", prev,
 			"prev log term", r.logs[i].Term,
 			"commit", r.commitIndex)
@@ -164,8 +164,10 @@ func appendEntriesTo(ctx context.Context, r *Raft, server int) {
 		resp, err := r.peers[server].AppendEntries(ctx, req)
 		if err != nil {
 			slog.Warn(
-				"Fail to call rpc", 
+				"Fail to call rpc",
 				"me", r.me,
+				"term", r.currentTerm,
+				"state", "leader",
 				"target", server,
 				"function", "AppendEntries",
 				"error", err.Error())
@@ -182,26 +184,28 @@ func installSnapshotTo(ctx context.Context, r *Raft, server int) {
 		Snapshot: &r.snapshot,
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(ctx, 500 * time.Millisecond)
+		ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 		defer cancel()
 
 		slog.Debug(
-			"Call install snapshot", 
-			"me", r.me, 
-			"target", server, 
-			"term", r.currentTerm
-			"state", "leader", 
+			"Call install snapshot",
+			"me", r.me,
+			"term", r.currentTerm,
+			"state", "leader",
+			"target", server,
 			"last index", r.snapshot.GetLastIndex())
 		resp, err := r.peers[server].InstallSnapshot(ctx, req)
 		if err != nil {
 			slog.Warn(
-				"Fail to call rpc", 
-				"me", r.me, 
-				"target", server, 
+				"Fail to call rpc",
+				"me", r.me,
+				"term", r.currentTerm,
+				"state", "leader",
+				"target", server,
 				"error", err.Error(),
 				"function", "InstallSnapshot")
 			return
-		}	
+		}
 
 		pushOrFail[raftEvent](ctx, r.eQ, &installSnapshotReplyEvent{args: req, reply: resp, server: server})
 	}()
@@ -234,12 +238,13 @@ func leaderHandleAppendEntries(ctx context.Context, r *Raft, e raftEvent) {
 	args := ae.args
 	if maybeBecomeFollower(r, args.Term, false) {
 		slog.Debug(
-			"Received a message from new leader. Becoming a follower", 
-			"me", r.me, 
-			"leader", args.Leader, 
-			"term", args.Term, 
-			"original state", "leader")
-		followerHandleAppendEntries(r, e)
+			"Raft state change",
+			"me", r.me,
+			"term", args.Term,
+			"from", "leader",
+			"to", "follower",
+			"reason", "find new leader")
+		followerHandleAppendEntries(ctx, r, e)
 	} else {
 		reply := ae.reply
 		reply.Term = r.currentTerm
@@ -248,11 +253,11 @@ func leaderHandleAppendEntries(ctx context.Context, r *Raft, e raftEvent) {
 		reply.XIndex = -1
 		reply.Success = false
 		slog.Debug(
-			"Reject AppendEntries request", 
-			"me", r.me, 
-			"term", r.currentTerm, 
-			"state", "leader", 
-			"reason", "old term", 
+			"Reject AppendEntries request",
+			"me", r.me,
+			"term", r.currentTerm,
+			"state", "leader",
+			"reason", "old term",
 			"provided term", args.GetTerm())
 		close(ae.done)
 	}
@@ -281,11 +286,12 @@ func tryCommit(r *Raft, last int32) {
 			return
 		}
 		slog.Debug(
-			"Commit logs", 
-			"me", r.me, 
-			"from", r.commitIndex, 
-			"to", last, 
-			"term", r.currentTerm)
+			"Commit logs",
+			"me", r.me,
+			"term", r.currentTerm,
+			"state", "leader",
+			"from", r.commitIndex,
+			"to", last)
 		r.commitIndex = j
 	}
 }
@@ -299,23 +305,24 @@ func leaderHandleAppendEntriesReply(ctx context.Context, r *Raft, e raftEvent) {
 	reply := re.reply
 	server := re.server
 	slog.Debug(
-		"Received AppendEntries response", 
-		"me", r.me, 
-		"target", re.server, 
+		"Received AppendEntries response",
+		"me", r.me,
+		"term", r.currentTerm,
 		"state", "leader",
-		"success", reply.GetSuccess(), 
-		"term", reply.GetXTerm(), 
-		"prev log index", reply.GetPrevLogIndex(), 
+		"target", re.server,
+		"success", reply.GetSuccess(),
+		"prev log index", reply.GetPrevLogIndex(),
 		"X term", reply.GetXTerm(),
-		"X index", reply.GetXIndex(),
-	)
+		"X index", reply.GetXIndex())
 	switch {
 	case maybeBecomeFollower(r, reply.Term, false):
 		slog.Debug(
-			"Received a message from new term. Becoming a follower", 
-			"me", r.me, 
-			"term", reply.Term, 
-			"original state", "leader")
+			"Raft state change",
+			"me", r.me,
+			"term", reply.Term,
+			"from", "leader",
+			"to", "follower",
+			"reason", "find new term")
 		return
 	case args.Term != r.currentTerm:
 		return
@@ -342,7 +349,13 @@ func leaderHandleAppendEntriesReply(ctx context.Context, r *Raft, e raftEvent) {
 		} else {
 			r.nextIndex[server] = lastFromXTerm + 1
 		}
-		slog.Debug("Found possible previous log", "me", r.me, "state", "leader", "target", server, "index", r.nextIndex[server])
+		slog.Debug(
+			"Found possible previous log",
+			"me", r.me,
+			"term", r.currentTerm,
+			"state", "leader",
+			"target", server,
+			"index", r.nextIndex[server])
 	default:
 		panic("undefined append reply state")
 	}
@@ -356,21 +369,23 @@ func leaderHandleInstallSnapshot(ctx context.Context, r *Raft, e raftEvent) {
 	args := ie.args
 	if maybeBecomeFollower(r, args.Term, false) {
 		slog.Debug(
-			"Received a message from new term. Becoming a follower", 
-			"me", r.me, 
-			"term", args.GetTerm(), 
-			"original state", "leader")
-		followerHandleInstallSnapshot(r, e)
+			"Raft state change",
+			"me", r.me,
+			"term", args.GetTerm(),
+			"from", "leader",
+			"to", "follower",
+			"reason", "find new term")
+		followerHandleInstallSnapshot(ctx, r, e)
 	} else {
 		reply := ie.reply
 		reply.Term = r.currentTerm
 		reply.Success = false
 		slog.Debug(
-			"Reject InstallSnapshot", 
-			"me", r.me, 
-			"term", r.currentTerm, 
-			"state", "leader", 
-			"reason", "old term", 
+			"Reject InstallSnapshot",
+			"me", r.me,
+			"term", r.currentTerm,
+			"state", "leader",
+			"reason", "old term",
 			"provided term", args.GetTerm())
 		close(ie.done)
 	}
@@ -385,19 +400,22 @@ func leaderHandleInstallSnapshotReply(ctx context.Context, r *Raft, e raftEvent)
 	reply := re.reply
 	server := re.server
 	slog.Debug(
-		"Received InstallSnapshot response", 
-		"me", r.me, 
+		"Received InstallSnapshot response",
+		"me", r.me,
+		"term", r.currentTerm,
 		"state", "leader",
-		"target", server, 
-		"success", reply.GetSuccess(), 
-		"term", reply.GetTerm())
+		"target", server,
+		"success", reply.GetSuccess(),
+		"reply term", reply.GetTerm())
 	switch {
 	case maybeBecomeFollower(r, reply.Term, false):
 		slog.Debug(
-			"Received a message from new term. Becoming a follower", 
-			"me", r.me, 
-			"term", reply.GetTerm(), 
-			"original state", "leader")
+			"Raft state change",
+			"me", r.me,
+			"term", reply.GetTerm(),
+			"from", "leader",
+			"to", "follower",
+			"reason", "find new term")
 		return
 	case args.Term != r.currentTerm:
 		return
@@ -419,18 +437,24 @@ func leaderHandleRequestVote(ctx context.Context, r *Raft, e raftEvent) {
 	args := re.args
 	reply := re.reply
 	if maybeBecomeFollower(r, args.Term, false) {
-		slog.Info("Received a message from new term. Becoming a follower", "me", r.me, "term", reply.GetTerm(), "original state", "leader")
+		slog.Debug(
+			"Raft state change",
+			"me", r.me,
+			"term", reply.GetTerm(),
+			"from", "leader",
+			"to", "follower",
+			"reason", "find new term")
 		followerHandleRequestVote(ctx, r, e)
 	} else {
 		reply.Term = r.currentTerm
 		reply.VoteGranted = false
 		slog.Debug(
-			"Reject vote", 
-			"me", r.me, 
-			"term", r.currentTerm, 
-			"state", "leader", 
-			"reason", "old term", 
-			"provided term", reply.GetTerm(), 
+			"Reject vote",
+			"me", r.me,
+			"term", r.currentTerm,
+			"state", "leader",
+			"reason", "old term",
+			"provided term", reply.GetTerm(),
 			"candidate", args.GetCandidate())
 	}
 }
@@ -443,12 +467,18 @@ func leaderHandleStart(ctx context.Context, r *Raft, e raftEvent) {
 	last := len(r.logs) - 1
 	i := r.logs[last].Index + 1
 	t := r.currentTerm
-	r.logs = append(r.logs, LogEntry{Index: i, Term: t, Data: se.command})
+	entry := &LogEntry{Index: i, Term: t, Data: se.command}
+	r.logs = append(r.logs, entry)
 	r.nextIndex[r.me] = i + 1
 	r.matchIndex[r.me] = i
 	r.persist()
 	r.isDirty = true
-	slog.Debug("Start a new log", "me", r.me, "index", i, "term", t, "state", "leader")
+	slog.Debug(
+		"Start a new log",
+		"me", r.me,
+		"term", t,
+		"state", "leader",
+		"index", i)
 	pushOrFail(ctx, se.done, struct {
 		index    int32
 		term     int32
@@ -508,20 +538,20 @@ func stateLeader(ctx context.Context, r *Raft) stateFunc {
 		case applyCh <- applyMsg:
 			if applyMsg.SnapshotValid {
 				slog.Debug(
-					"Apply", 
-					"me", r.me, 
-					"term", r.currentTerm, 
-					"state", "leader", 
-					"type", "snapshot", 
+					"Apply",
+					"me", r.me,
+					"term", r.currentTerm,
+					"state", "leader",
+					"type", "snapshot",
 					"index", applyMsg.SnapshotIndex)
 				r.lastApplied = int32(applyMsg.SnapshotIndex)
 			} else {
 				slog.Debug(
-					"Apply", 
-					"me", r.me, 
-					"term", r.currentTerm, 
-					"state", "leader", 
-					"type", "command", 
+					"Apply",
+					"me", r.me,
+					"term", r.currentTerm,
+					"state", "leader",
+					"type", "command",
 					"index", applyMsg.CommandIndex)
 				r.lastApplied = int32(applyMsg.CommandIndex)
 			}
@@ -547,8 +577,14 @@ func candidateHandleAppendEntries(ctx context.Context, r *Raft, e raftEvent) {
 		panic("not an appendEntriesEvent")
 	}
 	if maybeBecomeFollower(r, ae.args.Term, true) {
-		slog.Debug("Received a message from new term. Becoming a follower", "me", r.me, "term", ae.args.Term, "original state", "candidate")
-		followerHandleAppendEntries(r, e)
+		slog.Debug(
+			"Raft state change",
+			"me", r.me,
+			"term", ae.args.Term,
+			"from", "candidate",
+			"to", "follower",
+			"reason", "find new term")
+		followerHandleAppendEntries(ctx, r, e)
 	} else {
 		reply := ae.reply
 		reply.Term = r.currentTerm
@@ -574,15 +610,21 @@ func candidateHandleInstallSnapshot(ctx context.Context, r *Raft, e raftEvent) {
 
 	args := ie.args
 	if maybeBecomeFollower(r, args.Term, true) {
-		slog.Debug("Received a message from new term. Becoming a follower", "me", r.me, "term", ie.args.Term, "original state", "candidate")
-		followerHandleInstallSnapshot(r, e)
+		slog.Debug(
+			"Raft state change",
+			"me", r.me,
+			"term", ie.args.Term,
+			"from", "candidate",
+			"to", "follower",
+			"reason", "find new term")
+		followerHandleInstallSnapshot(ctx, r, e)
 	} else {
 		slog.Debug(
-			"Reject InstallSnapshot request", 
-			"me", r.me, 
-			"term", r.currentTerm, 
-			"state", "candidate", 
-			"reason", "old term", 
+			"Reject InstallSnapshot request",
+			"me", r.me,
+			"term", r.currentTerm,
+			"state", "candidate",
+			"reason", "old term",
 			"provided term", args.GetTerm())
 		reply := ie.reply
 		reply.Term = r.currentTerm
@@ -611,22 +653,24 @@ func candidateHandleStartElection(ctx context.Context, r *Raft, e raftEvent) {
 	for i := range len(r.peers) {
 		if i != int(r.me) {
 			go func() {
-				ctx, cancel := context.WithTimeout(ctx, 50 * time.Millisecond)
+				ctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
 				defer cancel()
 
 				slog.Debug(
-					"Start election", 
-					"me", r.me, 
-					"term", r.currentTerm, 
-					"state", "candidate", 
-					"last log index", r.logs[last].Index, 
+					"Start election",
+					"me", r.me,
+					"term", r.currentTerm,
+					"state", "candidate",
+					"last log index", r.logs[last].Index,
 					"last log term", r.logs[last].Term)
 				resp, err := r.peers[i].RequestVote(ctx, args)
 				if err != nil {
 					slog.Warn(
-						"Fail to call rpc", 
-						"me", r.me, 
-						"target", i, 
+						"Fail to call rpc",
+						"me", r.me,
+						"term", r.currentTerm,
+						"state", "candidate",
+						"target", i,
 						"error", err.Error(),
 						"function", "RequestVote")
 					return
@@ -646,7 +690,13 @@ func candidateHandleRequestVote(ctx context.Context, r *Raft, e raftEvent) {
 	}
 	args := re.args
 	if maybeBecomeFollower(r, args.Term, false) {
-		slog.Debug("Received a message from new term. Becoming a follower", "me", r.me, "term", args.Term, "original state", "candidate")
+		slog.Debug(
+			"Raft state change",
+			"me", r.me,
+			"term", args.Term,
+			"from", "candidate",
+			"to", "follower",
+			"reason", "find new term")
 		followerHandleRequestVote(ctx, r, e)
 	} else {
 		reply := re.reply
@@ -654,18 +704,36 @@ func candidateHandleRequestVote(ctx context.Context, r *Raft, e raftEvent) {
 		case args.Term < r.currentTerm:
 			reply.Term = r.currentTerm
 			reply.VoteGranted = false
-			slog.Debug("Reject vote", "me", r.me, "state", "candidate", "term", r.currentTerm, "candidate", args.GetCandidate(), "reason", "old term")
+			slog.Debug(
+				"Reject vote",
+				"me", r.me,
+				"term", r.currentTerm,
+				"state", "candidate",
+				"candidate", args.GetCandidate(),
+				"reason", "old term")
 		case (r.votedFor == -1 || r.votedFor == args.Candidate) && r.isLogUpToDate(args.LastLogIndex, args.LastLogTerm):
 			reply.Term = args.Term
 			reply.VoteGranted = true
 			r.votedFor = args.Candidate
 			r.persist()
 			r.state = follower
-			slog.Debug("Accept vote", "me", r.me, "state", "candidate", "term", r.currentTerm, "candidate", args.GetCandidate(), "reason", "valid candidate")
+			slog.Debug(
+				"Accept vote",
+				"me", r.me,
+				"term", r.currentTerm,
+				"state", "candidate",
+				"candidate", args.GetCandidate(),
+				"reason", "valid candidate")
 		default:
 			reply.Term = args.Term
 			reply.VoteGranted = false
-			slog.Debug("Reject vote", "me", r.me, "state", "candidate", "term", r.currentTerm, "candidate", args.GetCandidate(), "reason", "already voted")
+			slog.Debug(
+				"Reject vote",
+				"me", r.me,
+				"term", r.currentTerm,
+				"state", "candidate",
+				"candidate", args.GetCandidate(),
+				"reason", "already voted")
 		}
 		close(re.done)
 	}
@@ -680,19 +748,35 @@ func candidateHandleRequestVoteReply(ctx context.Context, r *Raft, e raftEvent) 
 	reply := re.reply
 	switch {
 	case maybeBecomeFollower(r, args.Term, false):
-		slog.Debug("Received a message from new term. Becoming a follower", "me", r.me, "term", args.GetTerm(), "original state", "candidate")
+		slog.Debug(
+			"Raft state change",
+			"me", r.me,
+			"term", args.GetTerm(),
+			"from", "candidate",
+			"to", "follower",
+			"reason", "find new term")
 		return
 	case args.Term != r.currentTerm:
 		return
 	case reply.VoteGranted:
 		r.electionTimer = time.After(electionTimeout())
 		r.grantedVote++
-		slog.Debug("Get voted", "me", r.me, "term", args.GetTerm())
+		slog.Debug(
+			"Get voted",
+			"me", r.me,
+			"term", args.GetTerm(),
+			"state", "candidate")
 	}
 	majority := len(r.peers) / 2
 	if r.grantedVote > int32(majority) {
 		r.state = leader
-		slog.Debug("Become a leader after voting", "me", r.me, "term", r.currentTerm, "granted vote", r.grantedVote)
+		slog.Debug(
+			"Raft state change",
+			"me", r.me,
+			"term", r.currentTerm,
+			"from", "candidate",
+			"to", "leader",
+			"reason", "won election")
 	}
 }
 
@@ -735,10 +819,22 @@ func stateCandidate(ctx context.Context, r *Raft) stateFunc {
 			r.electionTimer = time.After(electionTimeout())
 		case applyCh <- applyMsg:
 			if applyMsg.SnapshotValid {
-				slog.Debug("Apply", "me", r.me, "term", r.currentTerm, "type", "snapshot", "index", applyMsg.SnapshotIndex)
+				slog.Debug(
+					"Apply",
+					"me", r.me,
+					"term", r.currentTerm,
+					"state", "candidate",
+					"type", "snapshot",
+					"index", applyMsg.SnapshotIndex)
 				r.lastApplied = int32(applyMsg.SnapshotIndex)
 			} else {
-				slog.Debug("Apply", "me", r.me, "term", r.currentTerm, "type", "command", "index", applyMsg.CommandIndex)
+				slog.Debug(
+					"Apply",
+					"me", r.me,
+					"term", r.currentTerm,
+					"state", "candidate",
+					"type", "command",
+					"index", applyMsg.CommandIndex)
 				r.lastApplied = int32(applyMsg.CommandIndex)
 			}
 		case <-ctx.Done():
@@ -780,12 +876,12 @@ func followerHandleAppendEntries(ctx context.Context, r *Raft, e raftEvent) {
 		reply.Success = false
 		close(ae.done)
 		slog.Debug(
-			"Reject AppendEntries request", 
-			"me", r.me, 
-			"term", r.currentTerm, 
-			"state", "follower", 
-			"reason", "old term", 
-			"request term", args.GetTerm(), 
+			"Reject AppendEntries request",
+			"me", r.me,
+			"term", r.currentTerm,
+			"state", "follower",
+			"reason", "old term",
+			"request term", args.GetTerm(),
 			"source", args.GetLeader())
 		return
 	}
@@ -799,13 +895,13 @@ func followerHandleAppendEntries(ctx context.Context, r *Raft, e raftEvent) {
 		reply.Success = false
 		close(ae.done)
 		slog.Debug(
-			"Reject AppendEntrie request", 
-			"me", r.me, 
-			"term", r.currentTerm, 
-			"state", "follower", 
-			"reason", "missing logs", 
-			"last log", r.logs[last].Index, 
-			"provided index", args.PrevLogIndex, 
+			"Reject AppendEntrie request",
+			"me", r.me,
+			"term", r.currentTerm,
+			"state", "follower",
+			"reason", "missing logs",
+			"last log", r.logs[last].Index,
+			"provided index", args.PrevLogIndex,
 			"source", args.GetLeader())
 		return
 	}
@@ -836,11 +932,12 @@ func followerHandleAppendEntries(ctx context.Context, r *Raft, e raftEvent) {
 		reply.Success = false
 		close(ae.done)
 		slog.Debug(
-			"Reject AppendEntries request", 
+			"Reject AppendEntries request",
 			"me", r.me,
 			"term", r.currentTerm,
-			"reason", "old request", 
-			"provided index", args.PrevLogIndex, 
+			"state", "follower",
+			"reason", "old request",
+			"provided index", args.PrevLogIndex,
 			"source", args.GetLeader())
 		return
 	}
@@ -862,14 +959,15 @@ func followerHandleAppendEntries(ctx context.Context, r *Raft, e raftEvent) {
 		reply.Success = false
 		close(ae.done)
 		slog.Debug(
-			"Reject AppendEntries request", 
-			"me", r.me, 
-			"term", r.currentTerm, 
-			"reason", "invalid term", 
-			"term", r.logs[p].Term, 
-			"provided term", args.PrevLogTerm, 
-			"xTerm", xTerm, 
-			"xIndex", xIdx, 
+			"Reject AppendEntries request",
+			"me", r.me,
+			"term", r.currentTerm,
+			"state", "follower",
+			"reason", "invalid term",
+			"log term", r.logs[p].Term,
+			"provided term", args.PrevLogTerm,
+			"xTerm", xTerm,
+			"xIndex", xIdx,
 			"source", args.GetLeader())
 		return
 	}
@@ -893,9 +991,10 @@ func followerHandleAppendEntries(ctx context.Context, r *Raft, e raftEvent) {
 	}
 	if args.LeaderCommit > r.commitIndex {
 		slog.Debug(
-			"Commit logs", 
+			"Commit logs",
 			"me", r.me,
-			"term", r.currentTerm, 
+			"term", r.currentTerm,
+			"state", "follower",
 			"from", r.commitIndex,
 			"to", min(args.GetLeaderCommit(), updatedIdx))
 		r.commitIndex = min(args.LeaderCommit, updatedIdx)
@@ -907,11 +1006,12 @@ func followerHandleAppendEntries(ctx context.Context, r *Raft, e raftEvent) {
 		r.persist()
 	}
 	slog.Debug(
-		"Accept AppendEntries request", 
-		"me", r.me, 
-		"term", r.currentTerm, 
-		"last log index", updatedIdx, 
-		"last log term", args.Entries[len(args.Entries)-1].GetIndex(), 
+		"Accept AppendEntries request",
+		"me", r.me,
+		"term", r.currentTerm,
+		"state", "follower",
+		"last log index", updatedIdx,
+		"last log term", args.Entries[len(args.Entries)-1].GetIndex(),
 		"source", args.GetLeader())
 	close(ae.done)
 }
@@ -927,7 +1027,7 @@ func followerHandleInstallSnapshot(ctx context.Context, r *Raft, e raftEvent) {
 	last := len(r.logs) - 1
 	select {
 	case <-ctx.Done():
-		return;
+		return
 	default: // Continue
 	}
 	switch {
@@ -956,11 +1056,11 @@ func followerHandleInstallSnapshot(ctx context.Context, r *Raft, e raftEvent) {
 
 	r.electionTimer = time.After(electionTimeout())
 	slog.Debug(
-		"Accept InstallSnapshot", 
-		"me", r.me, 
-		"term", r.currentTerm, 
-		"state", "follower", 
-		"last index", args.Snapshot.LastIndex, 
+		"Accept InstallSnapshot",
+		"me", r.me,
+		"term", r.currentTerm,
+		"state", "follower",
+		"last index", args.Snapshot.LastIndex,
 		"last term", args.Snapshot.LastTerm)
 	reply.Success = true
 	close(ie.done)
@@ -988,12 +1088,12 @@ func followerHandleRequestVote(ctx context.Context, r *Raft, e raftEvent) {
 		reply.Term = r.currentTerm
 		reply.VoteGranted = false
 		slog.Debug(
-			"Reject vote", 
-			"me", r.me, 
-			"term", r.currentTerm, 
-			"state", "follower", 
-			"reason", "old term", 
-			"provided term", args.GetTerm(), 
+			"Reject vote",
+			"me", r.me,
+			"term", r.currentTerm,
+			"state", "follower",
+			"reason", "old term",
+			"provided term", args.GetTerm(),
 			"candidate", args.GetCandidate())
 	case (r.votedFor == -1 || r.votedFor == args.Candidate) && r.isLogUpToDate(args.LastLogIndex, args.LastLogTerm):
 		reply.Term = args.Term
@@ -1001,22 +1101,22 @@ func followerHandleRequestVote(ctx context.Context, r *Raft, e raftEvent) {
 		r.votedFor = args.Candidate
 		r.persist()
 		slog.Debug(
-			"Accept vote", 
-			"me", r.me, 
-			"term", r.currentTerm, 
-			"state", "follower", 
+			"Accept vote",
+			"me", r.me,
+			"term", r.currentTerm,
+			"state", "follower",
 			"candidate", args.GetCandidate())
 		r.electionTimer = time.After(electionTimeout())
 	default:
 		reply.Term = args.Term
 		reply.VoteGranted = false
 		slog.Debug(
-			"Reject vote", 
-			"me", r.me, 
-			"term", r.currentTerm, 
-			"state", "follower", 
-			"reason", "already voted", 
-			"voted", r.votedFor, 
+			"Reject vote",
+			"me", r.me,
+			"term", r.currentTerm,
+			"state", "follower",
+			"reason", "already voted",
+			"voted", r.votedFor,
 			"candidate", args.GetCandidate())
 	}
 	close(re.done)
@@ -1037,7 +1137,7 @@ func stateFollower(ctx context.Context, r *Raft) stateFunc {
 		"getStateEvent":             handleGetState,
 		"PersistBytesEvent":         handlePersistBytes,
 	}
-	ctx, cancel := context.WithCancel()
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	r.electionTimer = time.After(electionTimeout())
@@ -1052,32 +1152,34 @@ func stateFollower(ctx context.Context, r *Raft) stateFunc {
 			handler(ctx, r, e)
 		case <-r.electionTimer:
 			slog.Debug(
-				"Election timeout",
-				"me", r.me, 
-				"term", r.currentTerm, 
-				"state", "follower")
+				"Raft state change",
+				"me", r.me,
+				"term", r.currentTerm,
+				"from", "follower",
+				"to", "candidate",
+				"reason", "election timeout")
 			r.state = candidate
 		case applyCh <- applyMsg:
 			if applyMsg.SnapshotValid {
 				slog.Debug(
-					"Apply", 
-					"me", r.me, 
-					"term", r.currentTerm, 
-					"state", "follower", 
-					"type", "snapshot", 
+					"Apply",
+					"me", r.me,
+					"term", r.currentTerm,
+					"state", "follower",
+					"type", "snapshot",
 					"index", applyMsg.SnapshotIndex)
 				r.lastApplied = int32(applyMsg.SnapshotIndex)
 			} else {
 				slog.Debug(
-					"Apply", 
-					"me", r.me, 
-					"term", r.currentTerm, 
-					"state", "follower", 
-					"type", "command", 
+					"Apply",
+					"me", r.me,
+					"term", r.currentTerm,
+					"state", "follower",
+					"type", "command",
 					"index", applyMsg.CommandIndex)
 				r.lastApplied = int32(applyMsg.CommandIndex)
 			}
-		case <-r.killedChan:
+		case <-ctx.Done():
 			return nil
 		}
 		switch r.state {
