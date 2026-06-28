@@ -8,6 +8,7 @@ package raft
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"sync"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/jack2012aa/k8s/kv/labgob"
 	"github.com/jack2012aa/k8s/kv/raftapi"
 	tester "github.com/jack2012aa/k8s/kv/tester1"
+	"google.golang.org/grpc"
 )
 
 const (
@@ -31,41 +33,43 @@ const (
 type Raft struct {
 	peers     []RaftServiceClient // RPC end points of all peers
 	persister *tester.Persister   // Object to hold this peer's persisted raftState
-	me        int                 // this peer's index into peers[]
+	me        int32               // this peer's index into peers[]
 	dead      int32               // set by Kill()
 	applyCh   chan raftapi.ApplyMsg
 	mu        sync.Mutex
 
 	// Persistent states
-	currentTerm int
-	votedFor    int
-	logs        []LogEntry
+	currentTerm int32
+	votedFor    int32
+	logs        []*LogEntry
 	snapshot    Snapshot
 
 	// Volatile states
-	commitIndex     int
-	lastApplied     int
+	commitIndex     int32
+	lastApplied     int32
 	state           raftState
 	stateF          stateFunc
 	eQ              chan raftEvent
 	killedChan      chan any
 	killedReplyChan chan any
-	grantedVote     int
+	grantedVote     int32
 	electionTimer   <-chan time.Time
 	heartbeatTimer  <-chan time.Time
 	isDirty         bool
 
 	// Leader states
-	nextIndex  []int
-	matchIndex []int
+	nextIndex  []int32
+	matchIndex []int32
+
+	UnimplementedRaftServiceServer
 }
 
 // Push e to ch or fail when killed is closed.
-func pushOrFail[T any](ch chan T, e T, killed chan any) bool {
+func pushOrFail[T any](ctx context.Context, ch chan T, e T) bool {
 	select {
 	case ch <- e:
 		return true
-	case <-killed:
+	case <-ctx.Done():
 		return false
 	}
 }
@@ -87,14 +91,14 @@ func waitOrFail[T any](ch chan T, killed chan any) (T, bool) {
 func (r *Raft) GetState() (int, bool) {
 	done := make(chan struct {
 		isLeader bool
-		term     int
+		term     int32
 	}, 1)
 	if !pushOrFail[raftEvent](r.eQ, &getStateEvent{done: done}, r.killedChan) {
 		return 0, false
 	}
 	result, ok := waitOrFail(done, r.killedChan)
 	if ok {
-		return result.term, result.isLeader
+		return int(result.term), result.isLeader
 	}
 	return 0, false
 }
@@ -138,7 +142,7 @@ func (r *Raft) readPersist(data []byte) {
 	if len(data) > 0 {
 		b := bytes.NewBuffer(data)
 		d := labgob.NewDecoder(b)
-		var currentTerm, votedFor, sIdx, sTerm int
+		var currentTerm, votedFor, sIdx, sTerm int32
 		var logs []LogEntry
 		err := d.Decode(&currentTerm)
 		if err != nil {
@@ -164,34 +168,27 @@ func (r *Raft) readPersist(data []byte) {
 		r.currentTerm = currentTerm
 		r.votedFor = votedFor
 		r.logs = logs
-		r.snapshot = Snapshot{data, sIdx, sTerm}
+		r.snapshot = Snapshot{Data: data, LastIndex: sIdx, LastTerm: sTerm}
 		r.commitIndex = sIdx
 	}
 }
 
 // how many bytes in Raft's persisted log?
 func (r *Raft) PersistBytes() int {
-	done := make(chan int, 1)
+	done := make(chan int32, 1)
 	r.eQ <- &PersistBytesEvent{done: done}
-	return <-done
+	return int(<-done)
 }
 
-type InstallSnapshotArgs struct {
-	Snapshot Snapshot
-	Term     int
-}
 
-type InstallSnapshotReply struct {
-	Success bool
-	Term    int
-}
-
-func (r *Raft) InstallSnapshot(args *InstallSnapshotArgs, reply *InstallSnapshotReply) {
+func (r *Raft) InstallSnapshot(ctx context.Context, req *InstallSnapshotRequest) (*InstallSnapshotResponse, error) {
 	done := make(chan struct{})
-	if !pushOrFail[raftEvent](r.eQ, &installSnapshotEvent{args: args, reply: reply, done: done}, r.killedChan) {
-		return
+	resp := &InstallSnapshotResponse{}
+	if !pushOrFail[raftEvent](r.eQ, &installSnapshotEvent{args: req, reply: resp, done: done}, r.killedChan) {
+		return resp, nil
 	}
 	waitOrFail(done, r.killedChan)
+	return resp, nil
 }
 
 // the service says it has created a snapshot that has
@@ -206,24 +203,9 @@ func (r *Raft) Snapshot(index int, snapshot []byte) {
 	waitOrFail(done, r.killedChan)
 }
 
-// example RequestVote RPC arguments structure.
-// field names must start with capital letters!
-type RequestVoteArgs struct {
-	Term         int
-	Candidate    int
-	LastLogIndex int
-	LastLogTerm  int
-}
-
-// example RequestVote RPC reply structure.
-// field names must start with capital letters!
-type RequestVoteReply struct {
-	Term        int
-	VoteGranted bool
-}
 
 // isLogUpToDate checks whether the argument idx and term is up to local state.
-func (r *Raft) isLogUpToDate(idx int, term int) bool {
+func (r *Raft) isLogUpToDate(idx int32, term int32) bool {
 	last := len(r.logs) - 1
 	myIdx := r.logs[last].Index
 	myTerm := r.logs[last].Term
@@ -237,50 +219,34 @@ func (r *Raft) isLogUpToDate(idx int, term int) bool {
 	}
 }
 
-// example RequestVote RPC handler.
-func (r *Raft) RequestVote(args *RequestVoteArgs, reply *RequestVoteReply) {
+func (r *Raft) RequestVote(ctx context.Context, req *RequestVoteRequest) (*RequestVoteResponse, error) {
 	done := make(chan struct{})
-	if !pushOrFail[raftEvent](r.eQ, &requestVoteEvent{args: args, reply: reply, done: done}, r.killedChan) {
-		return
+	resp := &RequestVoteResponse{}
+	if pushOrFail[raftEvent](r.eQ, &requestVoteEvent{args: req, reply: resp, done: done}, r.killedChan) {
+		waitOrFail(done, r.killedChan)
 	}
-	waitOrFail(done, r.killedChan)
+	return resp, nil
 }
 
-type AppendEntriesArgs struct {
-	Term         int
-	Leader       int
-	PrevLogIndex int
-	PrevLogTerm  int
-	Entries      []LogEntry
-	LeaderCommit int
-}
-
-type AppendEntriesReply struct {
-	Term         int
-	PrevLogIndex int
-	XTerm        int // conflicting term
-	XIndex       int // conflicting index
-	Success      bool
-}
-
-func (r *AppendEntriesReply) isFailedBecauseOldTerm() bool {
+func (r *AppendEntriesResponse) isFailedBecauseOldTerm() bool {
 	return r.PrevLogIndex == -1
 }
 
-func (r *AppendEntriesReply) isFailedBecauseFarIndex() bool {
+func (r *AppendEntriesResponse) isFailedBecauseFarIndex() bool {
 	return !r.isFailedBecauseOldTerm() && r.XTerm == -1 && r.XIndex == -1
 }
 
-func (r *AppendEntriesReply) isFailedBecauseWrongTerm() bool {
+func (r *AppendEntriesResponse) isFailedBecauseWrongTerm() bool {
 	return r.XTerm != -1 && r.XIndex != -1
 }
 
-func (r *Raft) AppendEntries(args *AppendEntriesArgs, reply *AppendEntriesReply) {
+func (r *Raft) AppendEntries(ctx context.Context, req *AppendEntriesRequest) (*AppendEntriesResponse, error) {
 	done := make(chan struct{})
-	if !pushOrFail[raftEvent](r.eQ, &appendEntriesEvent{args: args, reply: reply, done: done}, r.killedChan) {
-		return
+	resp := &AppendEntriesResponse{}
+	if pushOrFail[raftEvent](r.eQ, &appendEntriesEvent{args: req, reply: resp, done: done}, r.killedChan) {
+		waitOrFail(done, r.killedChan)
 	}
-	waitOrFail(done, r.killedChan)
+	return resp, nil
 }
 
 // the service using Raft (e.g. a k/v server) wants to start
@@ -297,8 +263,8 @@ func (r *Raft) AppendEntries(args *AppendEntriesArgs, reply *AppendEntriesReply)
 // the leader.
 func (r *Raft) Start(command interface{}) (int, int, bool) {
 	done := make(chan struct {
-		index    int
-		term     int
+		index    int32
+		term     int32
 		isLeader bool
 	}, 1)
 	if !pushOrFail[raftEvent](r.eQ, &startEvent{command: command, done: done}, r.killedChan) {
@@ -306,7 +272,7 @@ func (r *Raft) Start(command interface{}) (int, int, bool) {
 	}
 	result, ok := waitOrFail(done, r.killedChan)
 	if ok {
-		return result.index, result.term, result.isLeader
+		return int(result.index), int(result.term), result.isLeader
 	}
 	return 0, 0, false
 }
@@ -345,12 +311,17 @@ func (r *Raft) killed() bool {
 // tester or service expects Raft to send ApplyMsg messages.
 // Make() must return quickly, so it should start goroutines
 // for any long-running work.
-func Make(peers []RaftServiceClient, me int,
-	persister *tester.Persister, applyCh chan raftapi.ApplyMsg) raftapi.Raft {
+func Make(
+	peers []RaftServiceClient, 
+	me int,
+	persister *tester.Persister, 
+	applyCh chan raftapi.ApplyMsg, 
+	grpcServer grpc.ServiceRegistrar) raftapi.Raft {
+
 	r := &Raft{}
 	r.peers = peers
 	r.persister = persister
-	r.me = me
+	r.me = int32(me)
 	r.mu = sync.Mutex{}
 	r.dead = 0
 	r.applyCh = applyCh
@@ -368,11 +339,13 @@ func Make(peers []RaftServiceClient, me int,
 	r.killedReplyChan = make(chan any)
 	r.grantedVote = 0
 
-	r.nextIndex = make([]int, len(r.peers))
-	r.matchIndex = make([]int, len(r.peers))
+	r.nextIndex = make([]int32, len(r.peers))
+	r.matchIndex = make([]int32, len(r.peers))
 
 	// initialize from state persisted before a crash
 	r.readPersist(persister.ReadRaftState())
+
+	RegisterRaftServiceServer(grpcServer, r)
 
 	// start event loop
 	go func() {

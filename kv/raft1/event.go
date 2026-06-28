@@ -11,8 +11,8 @@ func (e *sendHeartbeatEvent) name() string {
 }
 
 type appendEntriesEvent struct {
-	args  *AppendEntriesArgs
-	reply *AppendEntriesReply
+	args  *AppendEntriesRequest
+	reply *AppendEntriesResponse
 	done  chan struct{}
 }
 
@@ -21,8 +21,8 @@ func (e *appendEntriesEvent) name() string {
 }
 
 type appendEntriesReplyEvent struct {
-	args   *AppendEntriesArgs
-	reply  *AppendEntriesReply
+	args   *AppendEntriesRequest
+	reply  *AppendEntriesResponse
 	server int
 }
 
@@ -31,8 +31,8 @@ func (e *appendEntriesReplyEvent) name() string {
 }
 
 type installSnapshotEvent struct {
-	args  *InstallSnapshotArgs
-	reply *InstallSnapshotReply
+	args  *InstallSnapshotRequest
+	reply *InstallSnapshotResponse
 	done  chan struct{}
 }
 
@@ -41,8 +41,8 @@ func (e *installSnapshotEvent) name() string {
 }
 
 type installSnapshotReplyEvent struct {
-	args   *InstallSnapshotArgs
-	reply  *InstallSnapshotReply
+	args   *InstallSnapshotRequest
+	reply  *InstallSnapshotResponse
 	server int
 }
 
@@ -57,8 +57,8 @@ func (e *startElectionEvent) name() string {
 }
 
 type requestVoteEvent struct {
-	args  *RequestVoteArgs
-	reply *RequestVoteReply
+	args  *RequestVoteRequest
+	reply *RequestVoteResponse
 	done  chan struct{}
 }
 
@@ -67,8 +67,8 @@ func (e *requestVoteEvent) name() string {
 }
 
 type requestVoteReplyEvent struct {
-	args   *RequestVoteArgs
-	reply  *RequestVoteReply
+	args   *RequestVoteRequest
+	reply  *RequestVoteResponse
 	server int
 }
 
@@ -77,7 +77,7 @@ func (e *requestVoteReplyEvent) name() string {
 }
 
 type snapshotEvent struct {
-	index    int
+	index    int32
 	snapshot []byte
 	done     chan struct{}
 }
@@ -87,10 +87,10 @@ func (e *snapshotEvent) name() string {
 }
 
 type startEvent struct {
-	command interface{}
+	command []byte 
 	done    chan struct {
-		index    int
-		term     int
+		index    int32
+		term     int32
 		isLeader bool
 	}
 }
@@ -102,7 +102,7 @@ func (e *startEvent) name() string {
 type getStateEvent struct {
 	done chan struct {
 		isLeader bool
-		term     int
+		term     int32
 	}
 }
 

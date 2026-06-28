@@ -47,7 +47,7 @@ message Snapshot {
 
 message InstallSnapshotRequest {
   Snapshot snapshot = 1;
-  Snapshot term = 2;
+  int32 term = 2;
 }
 
 message InstallSnapshotResponse {

@@ -424,7 +424,7 @@ func (x *Snapshot) GetLastTerm() int32 {
 type InstallSnapshotRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Snapshot      *Snapshot              `protobuf:"bytes,1,opt,name=snapshot,proto3" json:"snapshot,omitempty"`
-	Term          *Snapshot              `protobuf:"bytes,2,opt,name=term,proto3" json:"term,omitempty"`
+	Term          int32                  `protobuf:"varint,2,opt,name=term,proto3" json:"term,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -466,11 +466,11 @@ func (x *InstallSnapshotRequest) GetSnapshot() *Snapshot {
 	return nil
 }
 
-func (x *InstallSnapshotRequest) GetTerm() *Snapshot {
+func (x *InstallSnapshotRequest) GetTerm() int32 {
 	if x != nil {
 		return x.Term
 	}
-	return nil
+	return 0
 }
 
 type InstallSnapshotResponse struct {
@@ -559,10 +559,10 @@ const file_kv_raft1_raft_proto_rawDesc = "" +
 	"\x04data\x18\x01 \x01(\fR\x04data\x12\x1d\n" +
 	"\n" +
 	"last_index\x18\x02 \x01(\x05R\tlastIndex\x12\x1b\n" +
-	"\tlast_term\x18\x03 \x01(\x05R\blastTerm\"h\n" +
+	"\tlast_term\x18\x03 \x01(\x05R\blastTerm\"X\n" +
 	"\x16InstallSnapshotRequest\x12*\n" +
-	"\bsnapshot\x18\x01 \x01(\v2\x0e.raft.SnapshotR\bsnapshot\x12\"\n" +
-	"\x04term\x18\x02 \x01(\v2\x0e.raft.SnapshotR\x04term\"G\n" +
+	"\bsnapshot\x18\x01 \x01(\v2\x0e.raft.SnapshotR\bsnapshot\x12\x12\n" +
+	"\x04term\x18\x02 \x01(\x05R\x04term\"G\n" +
 	"\x17InstallSnapshotResponse\x12\x18\n" +
 	"\asuccess\x18\x01 \x01(\bR\asuccess\x12\x12\n" +
 	"\x04term\x18\x02 \x01(\x05R\x04term2\xeb\x01\n" +
@@ -597,18 +597,17 @@ var file_kv_raft1_raft_proto_goTypes = []any{
 var file_kv_raft1_raft_proto_depIdxs = []int32{
 	2, // 0: raft.AppendEntriesRequest.entries:type_name -> raft.LogEntry
 	5, // 1: raft.InstallSnapshotRequest.snapshot:type_name -> raft.Snapshot
-	5, // 2: raft.InstallSnapshotRequest.term:type_name -> raft.Snapshot
-	0, // 3: raft.RaftService.RequestVote:input_type -> raft.RequestVoteRequest
-	3, // 4: raft.RaftService.AppendEntries:input_type -> raft.AppendEntriesRequest
-	6, // 5: raft.RaftService.InstallSnapshot:input_type -> raft.InstallSnapshotRequest
-	1, // 6: raft.RaftService.RequestVote:output_type -> raft.RequestVoteResponse
-	4, // 7: raft.RaftService.AppendEntries:output_type -> raft.AppendEntriesResponse
-	7, // 8: raft.RaftService.InstallSnapshot:output_type -> raft.InstallSnapshotResponse
-	6, // [6:9] is the sub-list for method output_type
-	3, // [3:6] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	0, // 2: raft.RaftService.RequestVote:input_type -> raft.RequestVoteRequest
+	3, // 3: raft.RaftService.AppendEntries:input_type -> raft.AppendEntriesRequest
+	6, // 4: raft.RaftService.InstallSnapshot:input_type -> raft.InstallSnapshotRequest
+	1, // 5: raft.RaftService.RequestVote:output_type -> raft.RequestVoteResponse
+	4, // 6: raft.RaftService.AppendEntries:output_type -> raft.AppendEntriesResponse
+	7, // 7: raft.RaftService.InstallSnapshot:output_type -> raft.InstallSnapshotResponse
+	5, // [5:8] is the sub-list for method output_type
+	2, // [2:5] is the sub-list for method input_type
+	2, // [2:2] is the sub-list for extension type_name
+	2, // [2:2] is the sub-list for extension extendee
+	0, // [0:2] is the sub-list for field type_name
 }
 
 func init() { file_kv_raft1_raft_proto_init() }
