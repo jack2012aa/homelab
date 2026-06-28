@@ -302,12 +302,12 @@ func (r *Raft) killed() bool {
 // Make() must return quickly, so it should start goroutines
 // for any long-running work.
 func Make(
+	ctx context.Context,
 	peers []RaftServiceClient, 
 	me int,
 	persister *tester.Persister, 
 	applyCh chan raftapi.ApplyMsg, 
 	grpcServer grpc.ServiceRegistrar, 
-	ctx context.Context,
 ) *Raft {
 
 	r := &Raft{}
@@ -338,11 +338,10 @@ func Make(
 
 	RegisterRaftServiceServer(grpcServer, r)
 
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
 	// start event loop
 	go func() {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
 		for r.stateF != nil {
 			r.stateF = r.stateF(ctx, r);
 		}

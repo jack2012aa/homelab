@@ -1,15 +1,18 @@
 package rsm
 
 import (
-	"fmt"
+	"bytes"
+	"context"
+	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/jack2012aa/k8s/kv/kvsrv1/rpc"
-	"github.com/jack2012aa/k8s/kv/labrpc"
+	"github.com/jack2012aa/k8s/kv/labgob"
 	raft "github.com/jack2012aa/k8s/kv/raft1"
 	"github.com/jack2012aa/k8s/kv/raftapi"
 	tester "github.com/jack2012aa/k8s/kv/tester1"
+	"google.golang.org/grpc"
 )
 
 var useRaftStateMachine bool // to plug in another raft besided raft1
@@ -41,7 +44,7 @@ type waitingEntry struct {
 type RSM struct {
 	mu           sync.Mutex
 	me           int
-	rf           raftapi.Raft
+	rf           *raft.Raft 
 	applyCh      chan raftapi.ApplyMsg
 	killedCh     chan struct{}
 	maxraftstate int // snapshot if log grows this big
@@ -67,7 +70,7 @@ type RSM struct {
 //
 // MakeRSM() must return quickly, so it should start goroutines for
 // any long-running work.
-func MakeRSM(servers []*labrpc.ClientEnd, me int, persister *tester.Persister, maxraftstate int, sm StateMachine) *RSM {
+func MakeRSM(ctx context.Context, servers []raft.RaftServiceClient, me int, persister *tester.Persister, maxraftstate int, sm StateMachine, grpcServer grpc.ServiceRegistrar) *RSM {
 	rsm := &RSM{
 		me:           me,
 		mu:           sync.Mutex{},
@@ -80,19 +83,35 @@ func MakeRSM(servers []*labrpc.ClientEnd, me int, persister *tester.Persister, m
 		persister:    persister,
 	}
 	if !useRaftStateMachine {
-		rsm.rf = raft.Make(servers, me, persister, rsm.applyCh)
+		rsm.rf = raft.Make(ctx, servers, me, persister, rsm.applyCh, grpcServer)
 	}
-	go rsm.applier()
+
+	go func() {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+
+		rsm.applier(ctx)
+	}()
 	return rsm
 }
 
-func (rsm *RSM) applier() {
+func (rsm *RSM) applier(ctx context.Context) {
 	for msg := range rsm.applyCh {
 		if msg.CommandValid {
 			index := msg.CommandIndex
-			op := msg.Command.(Op)
+			buf := bytes.NewBuffer(msg.Command.([]byte))
+			dec := labgob.NewDecoder(buf)
+			var op Op
+			if err := dec.Decode(&op); err != nil {
+				continue
+			}
 			result := rsm.sm.DoOp(op.Command)
-			tester.Annotate(fmt.Sprintf("Server %v", rsm.me), fmt.Sprintf("rsm apply index: %v", index), "")
+			slog.Debug(
+				"RSM apply", 
+				"me", rsm.me, 
+				"index", index,
+				"type", "command",
+			)
 			rsm.mu.Lock()
 			rsm.lastApplied = msg.CommandIndex
 			entry, ok := rsm.waiting[index]
@@ -107,14 +126,19 @@ func (rsm *RSM) applier() {
 					clear(rsm.waiting)
 				}
 			}
-			rsm.maybeSnapshot()
+			rsm.maybeSnapshot(ctx)
 			rsm.mu.Unlock()
 		} else {
 			rsm.mu.Lock()
 			if msg.SnapshotIndex > rsm.lastApplied {
 				s := msg.Snapshot
 				rsm.sm.Restore(s)
-				tester.Annotate(fmt.Sprintf("Server %v", rsm.me), fmt.Sprintf("rsm apply snapshot index: %v", msg.SnapshotIndex), "")
+				slog.Debug(
+					"RSM apply",
+					"me", rsm.me,
+					"index", msg.SnapshotIndex,
+					"type", "snapshot",
+				)
 				rsm.lastApplied = msg.SnapshotIndex
 				for i, entry := range rsm.waiting {
 					if i <= msg.SnapshotIndex {
@@ -122,36 +146,41 @@ func (rsm *RSM) applier() {
 						delete(rsm.waiting, i)
 					}
 				}
-				rsm.maybeSnapshot()
+				rsm.maybeSnapshot(ctx)
 			}
 			rsm.mu.Unlock()
 		}
 	}
-	close(rsm.killedCh)
 }
 
-func (rsm *RSM) Raft() raftapi.Raft {
-	return rsm.rf
-}
-
-func (rsm *RSM) maybeSnapshot() {
+func (rsm *RSM) maybeSnapshot(ctx context.Context) {
 	size := rsm.rf.PersistBytes()
 	if rsm.maxraftstate != -1 && size >= rsm.maxraftstate {
-		tester.Annotate(fmt.Sprintf("Server %v", rsm.me), fmt.Sprintf("rsm snapshot size: %v", size), "")
+		slog.Debug(
+			"RSM starts snapshot", 
+			"me", rsm.me,
+			"persisted size", size,
+		)
 		s := rsm.sm.Snapshot()
 		index := rsm.lastApplied
-		rsm.rf.Snapshot(index, s)
+		rsm.rf.Snapshot(ctx, index, s)
 	}
 }
 
 // Submit a command to Raft, and wait for it to be committed.  It
 // should return ErrWrongLeader if client should find new leader and
 // try again.
-func (rsm *RSM) Submit(req any) (rpc.Err, any) {
+func (rsm *RSM) Submit(ctx context.Context, req any) (rpc.Err, any) {
 	rsm.mu.Lock()
 	op := Op{Me: rsm.me, Id: rsm.increasingId, Command: req}
 	rsm.increasingId++
-	index, _, ok := rsm.rf.Start(op)
+	buf := new(bytes.Buffer)
+	enc := labgob.NewEncoder(buf)
+	if err := enc.Encode(op); err != nil {
+		rsm.mu.Unlock()
+		return rpc.ErrWrongLeader, nil
+	}
+	index, _, ok := rsm.rf.Start(ctx, buf.Bytes())
 	if !ok {
 		rsm.mu.Unlock()
 		return rpc.ErrWrongLeader, nil
@@ -161,20 +190,35 @@ func (rsm *RSM) Submit(req any) (rpc.Err, any) {
 	}
 	ch := make(chan any, 1)
 	rsm.waiting[index] = waitingEntry{ch, index, op.Id}
-	rsm.maybeSnapshot()
+	rsm.maybeSnapshot(ctx)
 	rsm.mu.Unlock()
-	tester.Annotate(fmt.Sprintf("Server %v", rsm.me), fmt.Sprintf("rsm submit index: %v", index), "")
+	slog.Debug(
+		"Submit request",
+		"me", rsm.me,
+		"index", index,
+	)
+
+	ctx, cancel := context.WithTimeout(ctx, 500 * time.Millisecond)
+	defer cancel()
+
 	select {
 	case result, ok := <-ch:
-		tester.Annotate(fmt.Sprintf("Server %v", rsm.me), fmt.Sprintf("rsm receive result: %v", result), "")
+		slog.Debug(
+			"Submission resolved",
+			"me", rsm.me,
+			"index", index,
+			"result", result,
+		)
 		if !ok {
 			return rpc.ErrWrongLeader, nil
 		}
 		return rpc.OK, result
-	case <-rsm.killedCh:
-		return rpc.ErrWrongLeader, nil
-	case <-time.After(500 * time.Millisecond):
-		tester.Annotate(fmt.Sprintf("Server %v", rsm.me), "rsm receive timeout", "")
+	case <-ctx.Done():
+		slog.Debug(
+			"Submission timeout",
+			"me", rsm.me,
+			"index", index,
+		)
 		rsm.mu.Lock()
 		delete(rsm.waiting, index)
 		rsm.mu.Unlock()

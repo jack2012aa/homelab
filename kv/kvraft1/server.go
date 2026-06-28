@@ -2,15 +2,17 @@ package kvraft
 
 import (
 	"bytes"
-	"fmt"
+	"context"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 
 	"github.com/jack2012aa/k8s/kv/kvraft1/rsm"
 	"github.com/jack2012aa/k8s/kv/kvsrv1/rpc"
 	"github.com/jack2012aa/k8s/kv/labgob"
-	"github.com/jack2012aa/k8s/kv/labrpc"
+	raft "github.com/jack2012aa/k8s/kv/raft1"
 	tester "github.com/jack2012aa/k8s/kv/tester1"
+	"google.golang.org/grpc"
 )
 
 type Entry struct {
@@ -54,15 +56,27 @@ func (kv *KVServer) DoOp(req any) any {
 			}
 			putReq.Entry.Version++
 			kv.db[putReq.Key] = putReq.Entry
-			tester.Annotate(fmt.Sprintf("Server %v", kv.me), fmt.Sprintf("apply put %v", putReq.Entry), "")
+			slog.Debug(
+				"Put", 
+				"me", kv.me,
+				"key", putReq.Key,
+				"value", putReq.Entry.Value,
+				"version", putReq.Entry.Version,
+			)
 			return rpc.PutReply{Err: rpc.OK}
 		}
 		if putReq.Entry.Version != 0 {
 			return rpc.PutReply{Err: rpc.ErrVersion}
 		}
+		slog.Debug(
+			"Put", 
+			"me", kv.me,
+			"key", putReq.Key,
+			"value", putReq.Entry.Value,
+			"version", putReq.Entry.Version,
+		)
 		putReq.Entry.Version++
 		kv.db[putReq.Key] = putReq.Entry
-		tester.Annotate(fmt.Sprintf("Server %v", kv.me), fmt.Sprintf("apply put %v", putReq.Entry), "")
 		return rpc.PutReply{Err: rpc.OK}
 	case GetRequest:
 		getReq := req.(GetRequest)
@@ -70,12 +84,21 @@ func (kv *KVServer) DoOp(req any) any {
 		if !ok {
 			return rpc.GetReply{Err: rpc.ErrNoKey}
 		}
+		slog.Debug(
+			"Get",
+			"me", kv.me,
+			"key", getReq.Key,
+			"value", entry.Value,
+			"version", entry.Version,
+		)
 		return rpc.GetReply{Value: entry.Value, Version: entry.Version, Err: rpc.OK}
 	default:
-		fmt.Printf("Unknown req %v", req)
+		slog.Error(
+			"Unknown request type in kvraft",
+			"me", kv.me,
+		)
 		panic("unknown req type")
 	}
-	return nil
 }
 
 func (kv *KVServer) Snapshot() []byte {
@@ -106,12 +129,12 @@ func (kv *KVServer) Restore(data []byte) {
 	kv.db = db
 }
 
-func (kv *KVServer) Get(args *rpc.GetArgs, reply *rpc.GetReply) {
+func (kv *KVServer) Get(ctx context.Context, args *rpc.GetArgs, reply *rpc.GetReply) {
 	// Your code here. Use kv.rsm.Submit() to submit args
 	// You can use go's type casts to turn the any return value
 	// of Submit() into a GetReply: rep.(rpc.GetReply)
 	req := GetRequest{args.Key}
-	err, result := kv.rsm.Submit(req)
+	err, result := kv.rsm.Submit(ctx, req)
 	if err != rpc.OK {
 		reply.Err = rpc.ErrWrongLeader
 	} else {
@@ -121,13 +144,12 @@ func (kv *KVServer) Get(args *rpc.GetArgs, reply *rpc.GetReply) {
 	}
 }
 
-func (kv *KVServer) Put(args *rpc.PutArgs, reply *rpc.PutReply) {
+func (kv *KVServer) Put(ctx context.Context, args *rpc.PutArgs, reply *rpc.PutReply) {
 	// Your code here. Use kv.rsm.Submit() to submit args
 	// You can use go's type casts to turn the any return value
 	// of Submit() into a PutReply: rep.(rpc.PutReply)
 	req := PutRequest{Key: args.Key, Entry: Entry{Value: args.Value, Version: args.Version}}
-	tester.Annotate(fmt.Sprintf("Server %v", kv.me), fmt.Sprintf("try put key: %v, value: %v, version: %v", args.Key, args.Value, args.Version), "")
-	err, result := kv.rsm.Submit(req)
+	err, result := kv.rsm.Submit(ctx, req)
 	if err != rpc.OK {
 		reply.Err = rpc.ErrWrongLeader
 	} else {
@@ -155,7 +177,7 @@ func (kv *KVServer) killed() bool {
 
 // StartKVServer() and MakeRSM() must return quickly, so they should
 // start goroutines for any long-running work.
-func StartKVServer(servers []*labrpc.ClientEnd, gid tester.Tgid, me int, persister *tester.Persister, maxraftstate int) []tester.IService {
+func StartKVServer(ctx context.Context, servers []raft.RaftServiceClient, gid tester.Tgid, me int, persister *tester.Persister, maxraftstate int, grpcServer grpc.ServiceRegistrar) *KVServer {
 	// call labgob.Register on structures you want
 	// Go's RPC library to marshall/unmarshall.
 	labgob.Register(rsm.Op{})
@@ -172,7 +194,6 @@ func StartKVServer(servers []*labrpc.ClientEnd, gid tester.Tgid, me int, persist
 
 	kv := &KVServer{me: me, mu: sync.Mutex{}, db: db}
 
-	kv.rsm = rsm.MakeRSM(servers, me, persister, maxraftstate, kv)
-	// You may need initialization code here.
-	return []tester.IService{kv, kv.rsm.Raft()}
+	kv.rsm = rsm.MakeRSM(ctx, servers, me, persister, maxraftstate, kv, grpcServer)
+	return kv
 }
