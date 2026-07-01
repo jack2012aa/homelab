@@ -154,7 +154,7 @@ func (rsm *RSM) applier(ctx context.Context) {
 }
 
 func (rsm *RSM) maybeSnapshot(ctx context.Context) {
-	size := rsm.rf.PersistBytes()
+	size := rsm.rf.PersistBytes(ctx)
 	if rsm.maxraftstate != -1 && size >= rsm.maxraftstate {
 		slog.Debug(
 			"RSM starts snapshot", 
@@ -180,11 +180,14 @@ func (rsm *RSM) Submit(ctx context.Context, req any) (rpc.Err, any) {
 		rsm.mu.Unlock()
 		return rpc.ErrWrongLeader, nil
 	}
+	rsm.mu.Unlock()
+
 	index, _, ok := rsm.rf.Start(ctx, buf.Bytes())
 	if !ok {
-		rsm.mu.Unlock()
 		return rpc.ErrWrongLeader, nil
 	}
+
+	rsm.mu.Lock()
 	if entry, ok := rsm.waiting[index]; ok {
 		close(entry.ch)
 	}

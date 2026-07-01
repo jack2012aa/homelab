@@ -84,3 +84,78 @@ spec:
         target:
           type: Utilization
           averageUtilization: 50
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kv-server-hs
+  labels:
+    app: kv-server
+spec:
+  clusterIP: None
+  selector:
+    app: kv-server
+  ports:
+    - name: grpc
+      port: 50051
+      targetPort: 50051
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: kv-server
+spec:
+  serviceName: "kv-server-hs"
+  replicas: 3
+  selector:
+    matchLabels:
+      app: kv-server
+  template:
+    metadata:
+      labels:
+        app: kv-server
+    spec:
+      containers:
+        - name: kv-server
+          image: kv:v1
+          imagePullPolicy: Never
+          ports:
+          - containerPort: 50051
+            name: grpc
+          env:
+          - name: PEERS
+            value: "kv-server-0.kv-server-hs.default.svc.cluster.local:50051,kv-server-1.kv-server-hs.default.svc.cluster.local:50051,kv-server-2.kv-server-hs.default.svc.cluster.local:50051"
+          - name: ME
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.name
+          - name: PORT
+            value: "50051"
+          - name: MODE
+            value: "server"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kv-client-deployment
+spec:
+  replicas: 10
+  selector:
+    matchLabels:
+      app: kv-client
+  template:
+    metadata:
+      labels:
+        app: kv-client 
+    spec:
+      containers:
+        - name: kv-client
+          image: kv:v1
+          imagePullPolicy: Never
+          env: 
+            - name: MODE
+              value: "client"
+            - name: SERVERS 
+              value: "kv-server-0.kv-server-hs.default.svc.cluster.local:50051,kv-server-1.kv-server-hs.default.svc.cluster.local:50051,kv-server-2.kv-server-hs.default.svc.cluster.local:50051"
+            - name: NUM_KEYS
+              value: "10000"

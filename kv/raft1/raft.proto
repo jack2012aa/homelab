@@ -4,6 +4,13 @@ package raft;
 
 option go_package = "github.com/jack2012aa/k8s/kv/raft";
 
+message PersistState {
+  int32 current_term = 1;
+  int32 voted_for = 2;
+  Snapshot snapshot = 3;
+  repeated LogEntry logs = 4;
+}
+
 message RequestVoteRequest {
   int32 term = 1;           // Candidate's term
   int32 candidate = 2;      // Candidate's id

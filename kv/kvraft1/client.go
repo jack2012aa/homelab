@@ -39,7 +39,7 @@ func (ck *Clerk) Get(key string) (string, rpc.Tversion, rpc.Err) {
 	ck.mu.Unlock()
 	for {
 		tester.Annotate("Client", "try get", fmt.Sprintf("to %v", target))
-		ok := ck.clnt.Call(ck.servers[ck.leader], "KVServer.Get", args, reply)
+		ok := ck.clnt.Call(ck.servers[target], "KVServer.Get", args, reply)
 		if ok && reply.Err != rpc.ErrWrongLeader {
 			break
 		}

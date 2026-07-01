@@ -1,0 +1,30 @@
+syntax = "proto3";
+
+package kv;
+
+option go_package = "github.com/jack2012aa/k8s/kv/kvraft1;kvraft";
+
+message GetRequest {
+  string key = 1;
+}
+
+message GetResponse {
+  string value = 1;
+  uint64 version = 2;
+  string err = 3;
+}
+
+message PutRequest {
+  string key = 1;
+  string value = 2;
+  uint64 version = 3;
+}
+
+message PutResponse {
+  string err = 1;
+}
+
+service KVService {
+  rpc Get(GetRequest) returns (GetResponse);
+  rpc Put(PutRequest) returns (PutResponse);
+}

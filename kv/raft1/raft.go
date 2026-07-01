@@ -7,18 +7,18 @@ package raft
 // Make() creates a new raft peer that implements the raft interface.
 
 import (
-	"bytes"
 	"context"
+	"log/slog"
 	"sync"
 
 	//	"bytes"
 	"sync/atomic"
 	"time"
 
-	"github.com/jack2012aa/k8s/kv/labgob"
 	"github.com/jack2012aa/k8s/kv/raftapi"
 	tester "github.com/jack2012aa/k8s/kv/tester1"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -30,18 +30,14 @@ const (
 
 // A Go object implementing a single Raft peer.
 type Raft struct {
+	*PersistState
+
 	peers     []RaftServiceClient // RPC end points of all peers
 	persister *tester.Persister   // Object to hold this peer's persisted raftState
 	me        int32               // this peer's index into peers[]
 	dead      int32               // set by Kill()
 	applyCh   chan raftapi.ApplyMsg
 	mu        sync.Mutex
-
-	// Persistent states
-	currentTerm int32
-	votedFor    int32
-	logs        []*LogEntry
-	snapshot    Snapshot
 
 	// Volatile states
 	commitIndex     int32
@@ -108,73 +104,34 @@ func (r *Raft) GetState(ctx context.Context) (int, bool) {
 // after you've implemented snapshots, pass the current snapshot
 // (or nil if there's not yet a snapshot).
 func (r *Raft) persist() {
-	b := new(bytes.Buffer)
-	e := labgob.NewEncoder(b)
-	err := e.Encode(r.currentTerm)
+	state, err := proto.Marshal(r.PersistState)
 	if err != nil {
+		slog.Error("Failed to marshal PersistState", "error", err.Error())
 		panic(err)
 	}
-	err = e.Encode(r.votedFor)
-	if err != nil {
-		panic(err)
-	}
-	err = e.Encode(r.logs)
-	if err != nil {
-		panic(err)
-	}
-	err = e.Encode(r.snapshot.LastIndex)
-	if err != nil {
-		panic(err)
-	}
-	err = e.Encode(r.snapshot.LastTerm)
-	if err != nil {
-		panic(err)
-	}
-	s := b.Bytes()
-	r.persister.Save(s, r.snapshot.Data)
+	r.persister.Save(state, nil)
 }
 
 // restore previously persisted raftState.
-func (r *Raft) readPersist(data []byte) {
-	if len(data) > 0 {
-		b := bytes.NewBuffer(data)
-		d := labgob.NewDecoder(b)
-		var currentTerm, votedFor, sIdx, sTerm int32
-		var logs []LogEntry
-		err := d.Decode(&currentTerm)
-		if err != nil {
-			panic(err)
-		}
-		err = d.Decode(&votedFor)
-		if err != nil {
-			panic(err)
-		}
-		err = d.Decode(&logs)
-		if err != nil {
-			panic(err)
-		}
-		err = d.Decode(&sIdx)
-		if err != nil {
-			panic(err)
-		}
-		err = d.Decode(&sTerm)
-		if err != nil {
-			panic(err)
-		}
-		data = r.persister.ReadSnapshot()
-		r.currentTerm = currentTerm
-		r.votedFor = votedFor
-		r.logs = toPointerSlice(logs)
-		r.snapshot = Snapshot{Data: data, LastIndex: sIdx, LastTerm: sTerm}
-		r.commitIndex = sIdx
+func (r *Raft) readPersist() {
+	b := r.persister.ReadRaftState()
+	if err := proto.Unmarshal(b, r.PersistState); err != nil {
+		slog.Error("Failed to unmarshal PersistState", "error", err.Error())
+		panic(err)
 	}
 }
 
 // how many bytes in Raft's persisted log?
-func (r *Raft) PersistBytes() int {
+func (r *Raft) PersistBytes(ctx context.Context) int {
 	done := make(chan int, 1)
-	r.eQ <- &PersistBytesEvent{done: done}
-	return int(<-done)
+	if !pushOrFail[raftEvent](ctx, r.eQ, &PersistBytesEvent{done: done}) {
+		return 0
+	}
+	v, ok := waitOrFail(ctx, done)
+	if !ok {
+		return 0
+	}
+	return int(v)
 }
 
 
@@ -203,9 +160,9 @@ func (r *Raft) Snapshot(ctx context.Context, index int, snapshot []byte) {
 
 // isLogUpToDate checks whether the argument idx and term is up to local state.
 func (r *Raft) isLogUpToDate(idx int32, term int32) bool {
-	last := len(r.logs) - 1
-	myIdx := r.logs[last].Index
-	myTerm := r.logs[last].Term
+	last := len(r.PersistState.Logs) - 1
+	myIdx := r.PersistState.Logs[last].Index
+	myTerm := r.PersistState.Logs[last].Term
 	switch {
 	case myTerm > term:
 		return false
@@ -318,11 +275,12 @@ func Make(
 	r.dead = 0
 	r.applyCh = applyCh
 
-	r.currentTerm = 0
-	r.votedFor = -1
-	sentinel := &LogEntry{Term: 0, Index: 0}
-	r.logs = []*LogEntry{sentinel}
-
+	r.PersistState = &PersistState{
+		CurrentTerm: 0,
+		VotedFor: -1,
+		Logs: []*LogEntry{&LogEntry{Term: 0, Index: 0}},
+		Snapshot: &Snapshot{},
+	}
 	r.commitIndex = 0
 	r.lastApplied = 0
 	r.state = follower
@@ -334,7 +292,9 @@ func Make(
 	r.matchIndex = make([]int32, len(r.peers))
 
 	// initialize from state persisted before a crash
-	r.readPersist(persister.ReadRaftState())
+	if r.persister.RaftStateSize() > 0 {
+		r.readPersist()
+	}
 
 	RegisterRaftServiceServer(grpcServer, r)
 

@@ -28,12 +28,12 @@ type KVServer struct {
 	db   map[string]Entry
 }
 
-type PutRequest struct {
+type InternalPutRequest struct {
 	Key   string
 	Entry Entry
 }
 
-type GetRequest struct {
+type InternalGetRequest struct {
 	Key string
 }
 
@@ -48,8 +48,8 @@ func (kv *KVServer) DoOp(req any) any {
 	kv.mu.Lock()
 	defer kv.mu.Unlock()
 	switch req.(type) {
-	case PutRequest:
-		putReq := req.(PutRequest)
+	case InternalPutRequest:
+		putReq := req.(InternalPutRequest)
 		if v, ok := kv.db[putReq.Key]; ok {
 			if v.Version != putReq.Entry.Version {
 				return rpc.PutReply{Err: rpc.ErrVersion}
@@ -78,8 +78,8 @@ func (kv *KVServer) DoOp(req any) any {
 		putReq.Entry.Version++
 		kv.db[putReq.Key] = putReq.Entry
 		return rpc.PutReply{Err: rpc.OK}
-	case GetRequest:
-		getReq := req.(GetRequest)
+	case InternalGetRequest:
+		getReq := req.(InternalGetRequest)
 		entry, ok := kv.db[getReq.Key]
 		if !ok {
 			return rpc.GetReply{Err: rpc.ErrNoKey}
@@ -133,7 +133,7 @@ func (kv *KVServer) Get(ctx context.Context, args *rpc.GetArgs, reply *rpc.GetRe
 	// Your code here. Use kv.rsm.Submit() to submit args
 	// You can use go's type casts to turn the any return value
 	// of Submit() into a GetReply: rep.(rpc.GetReply)
-	req := GetRequest{args.Key}
+	req := InternalGetRequest{args.Key}
 	err, result := kv.rsm.Submit(ctx, req)
 	if err != rpc.OK {
 		reply.Err = rpc.ErrWrongLeader
@@ -148,7 +148,7 @@ func (kv *KVServer) Put(ctx context.Context, args *rpc.PutArgs, reply *rpc.PutRe
 	// Your code here. Use kv.rsm.Submit() to submit args
 	// You can use go's type casts to turn the any return value
 	// of Submit() into a PutReply: rep.(rpc.PutReply)
-	req := PutRequest{Key: args.Key, Entry: Entry{Value: args.Value, Version: args.Version}}
+	req := InternalPutRequest{Key: args.Key, Entry: Entry{Value: args.Value, Version: args.Version}}
 	err, result := kv.rsm.Submit(ctx, req)
 	if err != rpc.OK {
 		reply.Err = rpc.ErrWrongLeader
@@ -183,8 +183,8 @@ func StartKVServer(ctx context.Context, servers []raft.RaftServiceClient, gid te
 	labgob.Register(rsm.Op{})
 	labgob.Register(rpc.PutArgs{})
 	labgob.Register(rpc.GetArgs{})
-	labgob.Register(PutRequest{})
-	labgob.Register(GetRequest{})
+	labgob.Register(InternalPutRequest{})
+	labgob.Register(InternalGetRequest{})
 	labgob.Register(Entry{})
 	var buf []byte
 	labgob.Register(buf)
