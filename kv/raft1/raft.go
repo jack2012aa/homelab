@@ -337,7 +337,6 @@ func Make(
 		defer cancel()
 		for r.stateF != nil {
 			metricRaftState.WithLabelValues(strconv.Itoa(int(r.me))).Set(stateToInt[string(r.state)])
-			metricCurrentTerm.WithLabelValues(strconv.Itoa(int(r.me))).Set(float64(r.CurrentTerm))
 			r.stateF = r.stateF(ctx, r);
 		}
 		close(r.applyCh)

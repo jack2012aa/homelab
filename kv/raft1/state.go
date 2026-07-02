@@ -561,6 +561,7 @@ func stateLeader(ctx context.Context, r *Raft) stateFunc {
 		case <-ctx.Done():
 			return nil
 		}
+		metricCurrentTerm.WithLabelValues(strconv.Itoa(int(r.me))).Set(float64(r.CurrentTerm))
 		switch r.state {
 		case leader:
 			continue
@@ -843,6 +844,7 @@ func stateCandidate(ctx context.Context, r *Raft) stateFunc {
 		case <-ctx.Done():
 			return nil
 		}
+		metricCurrentTerm.WithLabelValues(strconv.Itoa(int(r.me))).Set(float64(r.CurrentTerm))
 		switch r.state {
 		case leader:
 			return stateLeader
@@ -888,6 +890,7 @@ func followerHandleAppendEntries(ctx context.Context, r *Raft, e raftEvent) {
 			"source", args.GetLeader())
 		return
 	}
+	r.PersistState.CurrentTerm = args.GetTerm()
 	r.electionTimer = time.After(electionTimeout())
 	last := len(r.PersistState.Logs) - 1
 	if r.PersistState.Logs[last].Index < args.PrevLogIndex {
@@ -1194,6 +1197,7 @@ func stateFollower(ctx context.Context, r *Raft) stateFunc {
 		case <-ctx.Done():
 			return nil
 		}
+		metricCurrentTerm.WithLabelValues(strconv.Itoa(int(r.me))).Set(float64(r.CurrentTerm))
 		switch r.state {
 		case leader:
 			return stateLeader
