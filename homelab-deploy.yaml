@@ -99,6 +99,10 @@ spec:
     - name: grpc
       port: 50051
       targetPort: 50051
+    - name: metrics
+      port: 8080
+      targetPort: 9090 
+      protocol: TCP
 ---
 apiVersion: apps/v1
 kind: StatefulSet

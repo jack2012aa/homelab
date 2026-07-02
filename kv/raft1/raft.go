@@ -9,14 +9,16 @@ package raft
 import (
 	"context"
 	"log/slog"
+	"strconv"
 	"sync"
 
-	//	"bytes"
 	"sync/atomic"
 	"time"
 
 	"github.com/jack2012aa/k8s/kv/raftapi"
 	tester "github.com/jack2012aa/k8s/kv/tester1"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 )
@@ -26,6 +28,32 @@ const (
 	candidate        raftState = "candidate"
 	follower         raftState = "follower"
 	heartbeatTimeout           = 100 * time.Millisecond
+)
+
+var (
+	metricRaftState = promauto.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "raft_node_state", 
+			Help: "Current state of the Raft node (0: Follwer, 1: Candidate, 2: Leader)",
+		},
+		[]string{"node_id"},
+	)
+
+	metricCurrentTerm = promauto.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "raft_current_term",
+			Help: "Current term of the Raft node",
+		},
+		[]string{"node_id"},
+	)
+
+	metricCommitIndex = promauto.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "raft_commit_index",
+			Help: "Highest log entry known to be committed",
+		},
+		[]string{"node_id"},
+	)
 )
 
 // A Go object implementing a single Raft peer.
@@ -300,9 +328,16 @@ func Make(
 
 	// start event loop
 	go func() {
+		stateToInt := map[string]float64{
+			"follower": 0,
+			"candidate": 1,
+			"leader": 2,
+		}
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		for r.stateF != nil {
+			metricRaftState.WithLabelValues(strconv.Itoa(int(r.me))).Set(stateToInt[string(r.state)])
+			metricCurrentTerm.WithLabelValues(strconv.Itoa(int(r.me))).Set(float64(r.CurrentTerm))
 			r.stateF = r.stateF(ctx, r);
 		}
 		close(r.applyCh)

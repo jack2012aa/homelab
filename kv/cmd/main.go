@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
@@ -12,10 +13,12 @@ import (
 	"syscall"
 	"time"
 
+	grpc_prometheus "github.com/grpc-ecosystem/go-grpc-prometheus"
 	kvraft "github.com/jack2012aa/k8s/kv/kvraft1"
 	"github.com/jack2012aa/k8s/kv/kvsrv1/rpc"
 	raft "github.com/jack2012aa/k8s/kv/raft1"
 	tester "github.com/jack2012aa/k8s/kv/tester1"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
@@ -71,10 +74,14 @@ func runServer() {
 	}
 
 	persister := tester.MakePersister()
-	grpcServer := grpc.NewServer()
+	grpcServer := grpc.NewServer(
+		grpc.UnaryInterceptor(grpc_prometheus.UnaryServerInterceptor),
+	)
 
 	kv := kvraft.StartKVServer(ctx, raftClients, 0, me, persister, maxRaftState, grpcServer)
 	kv.RegisterGRPCService(grpcServer)
+
+	grpc_prometheus.Register(grpcServer)
 
 	lis, lisErr := net.Listen("tcp", ":"+port)
 	if lisErr != nil {
@@ -87,6 +94,13 @@ func runServer() {
 	go func() {
 		<-ctx.Done()
 		grpcServer.GracefulStop()
+	}()
+
+	http.Handle("/metrics", promhttp.Handler())
+	go func() {
+		if err := http.ListenAndServe(":9090", nil); err != nil {
+			slog.Error("Failed to serve Prometheus", "error", err.Error())
+		}
 	}()
 
 	if serveErr := grpcServer.Serve(lis); serveErr != nil {

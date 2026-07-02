@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand"
+	"strconv"
 	"time"
 
 	"github.com/jack2012aa/k8s/kv/raftapi"
@@ -293,6 +294,7 @@ func tryCommit(r *Raft, last int32) {
 			"from", r.commitIndex,
 			"to", last)
 		r.commitIndex = j
+		metricCommitIndex.WithLabelValues(strconv.Itoa(int(r.me))).Set(float64(r.commitIndex))
 	}
 }
 
@@ -440,7 +442,7 @@ func leaderHandleRequestVote(ctx context.Context, r *Raft, e raftEvent) {
 		slog.Debug(
 			"Raft state change",
 			"me", r.me,
-			"term", reply.GetTerm(),
+			"term", args.GetTerm(),
 			"from", "leader",
 			"to", "follower",
 			"reason", "find new term")
@@ -456,6 +458,7 @@ func leaderHandleRequestVote(ctx context.Context, r *Raft, e raftEvent) {
 			"reason", "old term",
 			"provided term", reply.GetTerm(),
 			"candidate", args.GetCandidate())
+		close(re.done)
 	}
 }
 
@@ -998,6 +1001,7 @@ func followerHandleAppendEntries(ctx context.Context, r *Raft, e raftEvent) {
 			"from", r.commitIndex,
 			"to", min(args.GetLeaderCommit(), updatedIdx))
 		r.commitIndex = min(args.LeaderCommit, updatedIdx)
+		metricCommitIndex.WithLabelValues(strconv.Itoa(int(r.me))).Set(float64(r.commitIndex))
 	}
 	reply.Term = r.PersistState.CurrentTerm
 	reply.Success = true
@@ -1041,6 +1045,7 @@ func followerHandleInstallSnapshot(ctx context.Context, r *Raft, e raftEvent) {
 		r.PersistState.Logs = []*LogEntry{dummy}
 		if r.commitIndex < s.LastIndex {
 			r.commitIndex = s.LastIndex
+			metricCommitIndex.WithLabelValues(strconv.Itoa(int(r.me))).Set(float64(r.commitIndex))
 		}
 		r.persist()
 	case s.LastIndex > r.PersistState.Logs[0].Index:
@@ -1054,6 +1059,7 @@ func followerHandleInstallSnapshot(ctx context.Context, r *Raft, e raftEvent) {
 		}
 		if r.commitIndex < s.LastIndex {
 			r.commitIndex = s.LastIndex
+			metricCommitIndex.WithLabelValues(strconv.Itoa(int(r.me))).Set(float64(r.commitIndex))
 		}
 		r.persist()
 	}
@@ -1104,6 +1110,7 @@ func followerHandleRequestVote(ctx context.Context, r *Raft, e raftEvent) {
 		reply.Term = args.Term
 		reply.VoteGranted = true
 		r.PersistState.VotedFor = args.Candidate
+		r.PersistState.CurrentTerm = args.GetTerm()
 		r.persist()
 		slog.Debug(
 			"Accept vote",
