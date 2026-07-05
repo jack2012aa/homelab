@@ -55,3 +55,71 @@ spec:
     - name: s3
       port: 8333
       targetPort: 8333
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: compression-backend
+  namespace: ml-compression
+  labels:
+    app: compression-backend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: compression-backend
+  template:
+    metadata:
+      labels:
+        app: compression-backend
+    spec:
+      volumes:
+        - name: model-tmp
+          emptyDir: {}
+
+      initContainers:
+        - name: model-downloader
+          image: amazon/aws-cli
+          env:
+            - name: S3_ENDPOINT
+              value: "http://seaweedfs-service:8333"
+            - name: AWS_ACCESS_KEY_ID
+              value: "user"
+            - name: AWS_SECRET_ACCESS_KEY
+              value: "password"
+          command:
+            - "sh"
+            - "-c"
+            - >
+              aws --endpoint-url $S3_ENDPOINT s3 cp s3://models/best_vqvae.onnx /tmp/model/best_vqvae.onnx &&
+              aws --endpoint-url $S3_ENDPOINT s3 cp s3://models/best_vqvae.onnx.data /tmp/model/best_vqvae.onnx.data
+          volumeMounts:
+            - name: model-tmp
+              mountPath: /tmp/model
+
+      containers:
+        - name: compression-backend
+          image: compression-backend:v1
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 8000
+          env:
+            - name: MODEL_CHECKPOINT_PATH
+              value: /app/model/checkpoints/best_vqvae.onnx
+          volumeMounts:
+            - name: model-tmp
+              mountPath: /app/model/checkpoints
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: compression-backend-service
+  namespace: ml-compression
+spec:
+  type: ClusterIP
+  ports:
+    - port: 8000
+      targetPort: 8000
+      protocol: TCP
+  selector:
+    app: compression-backend
