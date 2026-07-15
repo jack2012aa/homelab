@@ -1,0 +1,7 @@
+dags:
+  gitSync:
+    enabled: false
+  persistence:
+    enabled: true
+    # 直接填寫你剛剛手動建立的 PVC 名稱
+    existingClaim: "airflow-dags-pvc"

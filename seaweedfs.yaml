@@ -25,6 +25,7 @@ spec:
           - containerPort: 8080
           - containerPort: 8888
           - containerPort: 8333
+          - containerPort: 18888
           volumeMounts:
           - name: data
             mountPath: /data
@@ -52,6 +53,9 @@ spec:
     - name: filer
       port: 8888
       targetPort: 8888
+    - name: filer-grpc
+      port: 18888
+      targetPort: 18888
     - name: s3
       port: 8333
       targetPort: 8333

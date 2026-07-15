@@ -1,9 +1,26 @@
 repositories:
   - name: prometheus-community
     url: https://prometheus-community.github.io/helm-charts
+  - name: apache-airflow
+    url: https://airflow.apache.org/
+  - name: seaweedfs-csi-driver 
+    url: https://seaweedfs.github.io/seaweedfs-csi-driver/helm 
 
 releases:
   - name: prometheus
     namespace: monitoring
     chart: prometheus-community/kube-prometheus-stack
     version: "58.0.0" 
+  - name: airflow
+    namespace: ml-compression 
+    chart: apache-airflow/airflow
+    version: "1.22.0"
+    timeout: 1200
+    values:
+      - airflow-values.yaml
+  - name: seaweedfs-csi
+    namespace: kube-system 
+    chart: seaweedfs-csi-driver/seaweedfs-csi-driver
+    version: "0.2.29"
+    values:
+      - custom-csi-values.yaml

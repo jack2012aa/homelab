@@ -1,0 +1,20 @@
+seaweedfsFiler: "seaweedfs-service.ml-compression.svc.cluster.local:8888"
+
+storageClassName: ""
+
+node:
+  kubeletDir: "/var/lib/kubelet"
+
+controller:
+  affinity:
+    podAntiAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          podAffinityTerm:
+            labelSelector:
+              matchExpressions:
+                - key: app
+                  operator: In
+                  values:
+                    - seaweedfs-csi-controller
+            topologyKey: kubernetes.io/hostname
